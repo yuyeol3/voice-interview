@@ -1,0 +1,20 @@
+# Python / uv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Downloaded models & session outputs
+.models/
+sessions/
+*.wav
+*.mp4
+*.webm
+
+# Local MCP config
+.mcp.json
+
+# OS files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "voice-interview": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "<PATH_TO_VOICE_INTERVIEW>",
+        "python",
+        "<PATH_TO_VOICE_INTERVIEW>/server.py"
+      ]
+    }
+  }
+}

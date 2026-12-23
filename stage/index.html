@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>모의면접 면접장</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: "Pretendard", "Malgun Gothic", system-ui, sans-serif; color: #fff; }
+  canvas { display: block; }
+  .hud { position: fixed; pointer-events: none; }
+  #badge { top: 18px; left: 20px; font-size: 14px; padding: 8px 12px; border-radius: 8px; background: rgba(0,0,0,.35); backdrop-filter: blur(6px); }
+  #badge b { font-size: 16px; }
+  #status { top: 18px; right: 20px; padding: 8px 14px; border-radius: 999px; font-size: 14px; font-weight: 600; background: rgba(0,0,0,.45); backdrop-filter: blur(6px); transition: background .2s; }
+  #status.listening { background: rgba(200,30,40,.85); }
+  #status.speaking { background: rgba(30,90,200,.75); }
+  #subtitle { left: 50%; bottom: 40px; transform: translateX(-50%); max-width: min(900px, 70vw); padding: 12px 20px; border-radius: 10px; font-size: 22px; line-height: 1.5; text-align: center; background: rgba(0,0,0,.6); opacity: 0; transition: opacity .25s; word-break: keep-all; }
+  #subtitle.show { opacity: 1; }
+  #self { position: fixed; right: 20px; bottom: 20px; width: 260px; border-radius: 10px; overflow: hidden; background: #000; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+  #self video { display: block; width: 100%; transform: scaleX(-1); }
+  #self .bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px; background: rgba(0,0,0,.75); }
+  #rec { color: #888; font-weight: 700; }
+  #rec.on { color: #ff3b3b; animation: blink 1.2s infinite; }
+  @keyframes blink { 50% { opacity: .35; } }
+  #meter { flex: 1; height: 6px; border-radius: 3px; background: #333; overflow: hidden; }
+  #meter i { display: block; height: 100%; width: 0; background: #3ccf6e; }
+  #rec-toggle { padding: 2px 8px; border: 1px solid #666; border-radius: 6px; background: transparent; color: #ddd; font-size: 12px; cursor: pointer; }
+  #rec-toggle:hover { background: #333; }
+  #timer { font-variant-numeric: tabular-nums; color: #ddd; min-width: 36px; text-align: right; }
+  #notice { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.55); }
+  #notice.show { display: flex; }
+  #notice div { max-width: 520px; padding: 24px 28px; border-radius: 12px; background: #1d1f24; line-height: 1.6; text-align: center; }
+  #notice button { margin-top: 14px; padding: 8px 18px; border: 0; border-radius: 8px; background: #3a6df0; color: #fff; font-size: 15px; cursor: pointer; }
+  #keys { bottom: 20px; left: 20px; font-size: 12px; color: rgba(255,255,255,.6); }
+</style>
+</head>
+<body>
+<div id="badge" class="hud"><b id="company">모의면접</b><br><span id="detail"></span></div>
+<div id="status" class="hud">면접 대기 중</div>
+<div id="subtitle" class="hud"></div>
+<div id="self">
+  <video id="cam" autoplay muted playsinline></video>
+  <div class="bar"><span id="rec">● 녹화 꺼짐</span><span id="meter"><i></i></span><span id="timer"></span><button id="rec-toggle">녹화 켜기</button></div>
+</div>
+<div id="keys" class="hud">S 자막 · V 내 화면 · R 녹화 켜기/끄기 · 마우스로 시선 이동</div>
+<div id="notice"><div id="notice-body"></div></div>
+
+<script type="module">
+import * as THREE from "./vendor/three.module.min.js";
+
+// ---------- 장면 ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x202228);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 40);
+const CAM_BASE = new THREE.Vector3(0, 1.2, 1.0);
+const LOOK_BASE = new THREE.Vector3(0, 1.1, -1.8);
+camera.position.copy(CAM_BASE);
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const mat = (color, opts = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.8, ...opts });
+function mesh(geometry, material, x = 0, y = 0, z = 0, parent = scene) {
+  const m = new THREE.Mesh(geometry, material);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+const box = (w, h, d, material, x, y, z, parent) => mesh(new THREE.BoxGeometry(w, h, d), material, x, y, z, parent);
+
+function textTexture(lines, { width = 1024, height = 256, bg = null, color = "#222", sizes = [120] } = {}) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width; canvas.height = height;
+  const g = canvas.getContext("2d");
+  if (bg) { g.fillStyle = bg; g.fillRect(0, 0, width, height); }
+  g.fillStyle = color; g.textAlign = "center"; g.textBaseline = "middle";
+  const total = sizes.slice(0, lines.length).reduce((a, b) => a + b * 1.25, 0);
+  let y = height / 2 - total / 2;
+  lines.forEach((line, i) => {
+    const size = sizes[i] ?? sizes.at(-1);
+    g.font = `${i === 0 ? 700 : 500} ${size}px "Pretendard", "Malgun Gothic", sans-serif`;
+    y += size * 0.625;
+    g.fillText(line, width / 2, y, width * 0.92);
+    y += size * 0.625;
+  });
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+function noiseTexture(base, spread, size = 256, repeat = 8) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const g = canvas.getContext("2d");
+  const img = g.createImageData(size, size);
+  const c = new THREE.Color(base);
+  for (let i = 0; i < size * size; i++) {
+    const n = (Math.random() - 0.5) * spread;
+    img.data[i * 4] = Math.max(0, Math.min(255, c.r * 255 + n));
+    img.data[i * 4 + 1] = Math.max(0, Math.min(255, c.g * 255 + n));
+    img.data[i * 4 + 2] = Math.max(0, Math.min(255, c.b * 255 + n));
+    img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(canvas);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(repeat, repeat);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// 방: 가로 8m, 깊이 7m, 높이 2.9m
+const ROOM = { w: 8, back: -3.4, front: 3.6, h: 2.9 };
+const wallMat = mat(0xe9e4da);
+const floor = mesh(new THREE.PlaneGeometry(ROOM.w, ROOM.front - ROOM.back), mat(0xffffff, { map: noiseTexture(0x5d6370, 18) }), 0, 0, (ROOM.front + ROOM.back) / 2);
+floor.rotation.x = -Math.PI / 2;
+// 천장은 아래를 향해 반구광을 거의 받지 못하므로 스스로 조금 밝힌다
+const ceiling = mesh(new THREE.PlaneGeometry(ROOM.w, ROOM.front - ROOM.back), mat(0xf4f2ee, { emissive: 0x8f8b84 }), 0, ROOM.h, (ROOM.front + ROOM.back) / 2);
+ceiling.rotation.x = Math.PI / 2;
+const walls = [
+  box(ROOM.w, ROOM.h, 0.1, wallMat, 0, ROOM.h / 2, ROOM.back - 0.05),
+  box(ROOM.w, ROOM.h, 0.1, wallMat, 0, ROOM.h / 2, ROOM.front + 0.05),
+  box(0.1, ROOM.h, ROOM.front - ROOM.back, wallMat, -ROOM.w / 2 - 0.05, ROOM.h / 2, (ROOM.front + ROOM.back) / 2),
+  box(0.1, ROOM.h, ROOM.front - ROOM.back, wallMat, ROOM.w / 2 + 0.05, ROOM.h / 2, (ROOM.front + ROOM.back) / 2),
+];
+for (const m of [floor, ceiling, ...walls]) m.castShadow = false; // 벽이 방 안에 사선 그림자를 드리우지 않게
+// 벽 아래 걸레받이와 나무 패널
+const woodDark = mat(0x5a3e2b, { roughness: 0.6 });
+box(ROOM.w, 0.9, 0.04, mat(0x8a6a4f, { roughness: 0.55 }), 0, 0.45, ROOM.back + 0.02);
+box(ROOM.w, 0.04, 0.06, woodDark, 0, 0.9, ROOM.back + 0.03);
+
+// 천장 조명 패널
+const panelMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6e8, emissiveIntensity: 1.4 });
+for (const x of [-2, 0, 2]) for (const z of [-2, 0.6]) {
+  const p = mesh(new THREE.PlaneGeometry(1.1, 0.55), panelMat, x, ROOM.h - 0.01, z);
+  p.rotation.x = Math.PI / 2;
+  p.castShadow = false;
+}
+
+// 왼쪽 벽 창문
+const windowGroup = new THREE.Group();
+windowGroup.position.set(-ROOM.w / 2 + 0.02, 1.55, -1.2);
+windowGroup.rotation.y = Math.PI / 2;
+scene.add(windowGroup);
+const glass = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.5), new THREE.MeshBasicMaterial({ color: 0xcfe4f5 }));
+windowGroup.add(glass);
+const frameMat = mat(0xf7f7f7, { roughness: 0.4 });
+for (const x of [-1.3, 0, 1.3]) box(0.06, 1.56, 0.06, frameMat, x, 0, 0.02, windowGroup);
+for (const y of [-0.75, 0.75]) box(2.66, 0.06, 0.06, frameMat, 0, y, 0.02, windowGroup);
+for (let i = 0; i < 9; i++) box(2.56, 0.035, 0.012, mat(0xf2efe8), 0, 0.72 - i * 0.045, 0.05, windowGroup); // 반쯤 내린 블라인드
+
+// 뒷벽 회사 표지
+const sign = mesh(new THREE.PlaneGeometry(2.4, 0.6), new THREE.MeshStandardMaterial({ map: textTexture(["모의면접"], { bg: "#2c3e63", color: "#fff" }), roughness: 0.5 }), 0, 2.15, ROOM.back + 0.01);
+sign.castShadow = false;
+function setSign(info) {
+  const lines = [info.company || "모의면접"];
+  const sub = [info.role, info.mode && `${info.mode} 면접`].filter(Boolean).join(" · ");
+  if (sub) lines.push(sub);
+  sign.material.map.dispose();
+  sign.material.map = textTexture(lines, { bg: "#2c3e63", color: "#fff", sizes: [110, 54] });
+  sign.material.needsUpdate = true;
+}
+
+// 벽시계(실제 시각)
+const clock = new THREE.Group();
+clock.position.set(2.6, 2.05, ROOM.back + 0.03);
+scene.add(clock);
+mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.04, 48), mat(0x333333), 0, 0, 0, clock).rotation.x = Math.PI / 2;
+mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.045, 48), mat(0xffffff), 0, 0, 0.002, clock).rotation.x = Math.PI / 2;
+const hand = (len, width, color) => {
+  const pivot = new THREE.Group();
+  pivot.position.z = 0.03;
+  clock.add(pivot);
+  box(width, len, 0.01, mat(color), 0, len / 2, 0, pivot);
+  return pivot;
+};
+const hourHand = hand(0.11, 0.022, 0x111111), minuteHand = hand(0.17, 0.014, 0x111111);
+
+// 오른쪽 벽 문과 액자
+const door = new THREE.Group();
+door.position.set(ROOM.w / 2 - 0.02, 0, 1.6);
+door.rotation.y = -Math.PI / 2;
+scene.add(door);
+box(1.0, 2.1, 0.05, mat(0x8a6a4f, { roughness: 0.55 }), 0, 1.05, 0, door);
+mesh(new THREE.SphereGeometry(0.035), mat(0xc9b37e, { metalness: 0.8, roughness: 0.3 }), 0.4, 1.0, 0.05, door);
+const frame = new THREE.Group();
+frame.position.set(-2.6, 1.85, ROOM.back + 0.03);
+scene.add(frame);
+box(0.9, 0.62, 0.03, woodDark, 0, 0, 0, frame);
+box(0.82, 0.54, 0.035, mat(0x7fa3b8), 0, 0, 0.002, frame);
+mesh(new THREE.ConeGeometry(0.22, 0.25, 3), mat(0x4d6b5a), -0.1, -0.12, 0.03, frame).scale.z = 0.05;
+mesh(new THREE.ConeGeometry(0.16, 0.18, 3), mat(0x5e7d6c), 0.18, -0.15, 0.03, frame).scale.z = 0.05;
+
+// 화분
+function plant(x, z) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  scene.add(g);
+  mesh(new THREE.CylinderGeometry(0.22, 0.17, 0.45, 24), mat(0xd9d2c5), 0, 0.225, 0, g);
+  const leaf = mat(0x3f7d4a, { roughness: 0.7 });
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2, r = 0.05 + Math.random() * 0.12;
+    const l = mesh(new THREE.SphereGeometry(0.16, 10, 8), leaf, Math.cos(a) * r, 0.65 + Math.random() * 0.55, Math.sin(a) * r, g);
+    l.scale.set(0.45, 1, 0.25);
+    l.rotation.set(Math.random() - 0.5, a, Math.random() - 0.5);
+  }
+}
+plant(-3.3, -2.8);
+plant(3.3, -2.8);
+
+// 면접관 책상
+const DESK = { z: -1.15, w: 4.4, d: 0.85, top: 0.74 };
+box(DESK.w, 0.05, DESK.d, mat(0xc8a27a, { roughness: 0.45 }), 0, DESK.top, DESK.z);
+box(DESK.w - 0.06, DESK.top - 0.05, 0.03, mat(0x2b3448, { roughness: 0.7 }), 0, (DESK.top - 0.05) / 2, DESK.z + DESK.d / 2 - 0.05);
+for (const x of [-DESK.w / 2 + 0.05, DESK.w / 2 - 0.05]) box(0.04, DESK.top - 0.05, DESK.d - 0.1, mat(0x2b3448), x, (DESK.top - 0.05) / 2, DESK.z);
+
+// ---------- 면접관 ----------
+const UP = new THREE.Vector3(0, 1, 0);
+function limb(a, b, radius, material, parent) {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const m = mesh(new THREE.CapsuleGeometry(radius, Math.max(0.001, dir.length()), 6, 12), material, 0, 0, 0, parent);
+  m.position.copy(a).addScaledVector(dir, 0.5);
+  m.quaternion.setFromUnitVectors(UP, dir.normalize());
+  return m;
+}
+
+function person({ x, suit, shirt = 0xf4f4f2, tie, skin, hair, long = false, glasses = false, name }) {
+  const root = new THREE.Group();
+  root.position.set(x, 0, DESK.z - 0.62);
+  scene.add(root);
+  const suitMat = mat(suit, { roughness: 0.75 }), skinMat = mat(skin, { roughness: 0.6 }), hairMat = mat(hair, { roughness: 0.9 });
+
+  // 의자 등받이
+  box(0.56, 0.75, 0.07, mat(0x1e1e22, { roughness: 0.6 }), 0, 1.0, -0.26, root);
+
+  // 몸통(숨쉬기에 맞춰 늘었다 줄어든다)
+  const torso = new THREE.Group();
+  torso.position.y = 0.72;
+  root.add(torso);
+  const body = mesh(new THREE.CapsuleGeometry(0.2, 0.36, 8, 16), suitMat, 0, 0.3, 0, torso);
+  body.scale.set(1.3, 1, 0.68);
+  box(0.15, 0.24, 0.02, mat(shirt), 0, 0.46, 0.122, torso).rotation.x = -0.12;
+  if (tie) {
+    box(0.034, 0.03, 0.016, mat(tie, { roughness: 0.5 }), 0, 0.555, 0.14, torso).rotation.x = -0.12;
+    box(0.05, 0.19, 0.012, mat(tie, { roughness: 0.5 }), 0, 0.44, 0.142, torso).rotation.x = -0.12;
+  }
+  // 옷깃: 셔츠 양옆을 덮어 V자로 보이게 한다
+  for (const s of [-1, 1]) {
+    const lapel = box(0.07, 0.3, 0.02, suitMat, 0.078 * s, 0.45, 0.15, torso);
+    lapel.rotation.set(-0.12, 0, -0.3 * s);
+  }
+  mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.12, 16), skinMat, 0, 0.6, 0.0, torso);
+
+  // 팔: 어깨에서 팔꿈치, 책상 위 손까지
+  const top = DESK.top + 0.035;
+  for (const s of [-1, 1]) {
+    const shoulder = new THREE.Vector3(0.25 * s, 1.17, 0);
+    const elbow = new THREE.Vector3(0.29 * s, 0.9, 0.18);
+    const hand = new THREE.Vector3(0.14 * s, top, 0.5);
+    limb(shoulder, elbow, 0.058, suitMat, root);
+    limb(elbow, hand, 0.052, suitMat, root);
+    mesh(new THREE.SphereGeometry(0.045, 12, 10), skinMat, hand.x, hand.y + 0.005, hand.z + 0.04, root).scale.set(1, 0.6, 1.3);
+  }
+
+  // 머리
+  const head = new THREE.Group();
+  head.position.set(0, 1.42, 0.02);
+  root.add(head);
+  mesh(new THREE.SphereGeometry(0.115, 32, 24), skinMat, 0, 0, 0, head).scale.set(0.92, 1.12, 1);
+  for (const s of [-1, 1]) mesh(new THREE.SphereGeometry(0.025, 10, 8), skinMat, 0.103 * s, -0.005, -0.005, head).scale.set(0.5, 1, 0.8);
+  const nose = mesh(new THREE.ConeGeometry(0.017, 0.045, 10), skinMat, 0, -0.012, 0.115, head);
+  nose.rotation.x = Math.PI / 2 + 0.25;
+  const hairCap = mesh(new THREE.SphereGeometry(0.121, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.48), hairMat, 0, 0.012, -0.008, head);
+  hairCap.scale.set(0.95, 1.12, 1.05);
+  hairCap.rotation.x = -0.28;
+  if (long) {
+    const back = mesh(new THREE.CapsuleGeometry(0.11, 0.16, 6, 16), hairMat, 0, -0.07, -0.045, head);
+    back.scale.set(1.02, 1, 0.72);
+  }
+  const eyeMat = mat(0x1a1a1a, { roughness: 0.3 });
+  const eyes = [-1, 1].map(s => {
+    mesh(new THREE.SphereGeometry(0.019, 12, 10), mat(0xf6f3ee, { roughness: 0.3 }), 0.037 * s, 0.022, 0.093, head).scale.set(1.2, 0.8, 0.6);
+    const e = mesh(new THREE.SphereGeometry(0.012, 12, 10), eyeMat, 0.037 * s, 0.022, 0.102, head);
+    box(0.04, 0.008, 0.01, hairMat, 0.038 * s, 0.05, 0.103, head).rotation.z = -0.08 * s;
+    return e;
+  });
+  if (glasses) {
+    const rim = mat(0x222222, { roughness: 0.4, metalness: 0.4 });
+    for (const s of [-1, 1]) mesh(new THREE.TorusGeometry(0.026, 0.0035, 8, 24), rim, 0.038 * s, 0.022, 0.118, head);
+    box(0.024, 0.004, 0.004, rim, 0, 0.026, 0.12, head);
+  }
+  const mouth = box(0.042, 0.012, 0.012, mat(0x6b2f2f, { roughness: 0.5 }), 0, -0.058, 0.103, head);
+
+  // 앞쪽 명패
+  const plate = mesh(new THREE.BoxGeometry(0.36, 0.1, 0.012), new THREE.MeshStandardMaterial({ map: textTexture([name], { width: 512, height: 140, bg: "#f7f5ef", sizes: [70] }) }), x, top + 0.04, DESK.z + DESK.d / 2 - 0.08);
+  plate.rotation.x = -0.25;
+  // 서류
+  box(0.3, 0.004, 0.4, mat(0xffffff, { roughness: 0.95 }), x + 0.12, DESK.top + 0.027, DESK.z + 0.02).rotation.y = -0.15;
+
+  return { root, torso, head, eyes, mouth, phase: Math.random() * 10, blinkAt: 1 + Math.random() * 4, nod: 0, lookDown: 0 };
+}
+
+const panel = [
+  person({ x: -1.35, suit: 0x3b3f47, tie: 0x7a2a2a, skin: 0xe0b896, hair: 0x2a221d, glasses: true, name: "면접위원" }),
+  person({ x: 0, suit: 0x1f2a44, tie: 0x2c4f8a, skin: 0xe8c3a0, hair: 0x1b1713, name: "면접위원장" }),
+  person({ x: 1.35, suit: 0x2f2f33, shirt: 0xeef1f6, skin: 0xf0cdb0, hair: 0x2e2420, long: true, name: "면접위원" }),
+];
+const speaker = panel[1];
+for (const x of [-0.7, 0.7]) { // 물컵
+  const cup = mesh(new THREE.CylinderGeometry(0.035, 0.03, 0.1, 20), new THREE.MeshStandardMaterial({ color: 0xdfefff, transparent: true, opacity: 0.45, roughness: 0.1 }), x, DESK.top + 0.075, DESK.z + 0.15);
+  cup.castShadow = false;
+}
+
+// ---------- 조명 ----------
+scene.add(new THREE.HemisphereLight(0xfff8ee, 0x4a4f5a, 0.9));
+const sun = new THREE.DirectionalLight(0xfff1dc, 1.6);
+sun.position.set(-3.6, 2.8, -0.6);
+sun.target.position.set(0.5, 0.8, -1.4);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -4; sun.shadow.camera.right = 4; sun.shadow.camera.top = 3; sun.shadow.camera.bottom = -2;
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.02;
+scene.add(sun, sun.target);
+const fill = new THREE.PointLight(0xfff5e6, 6, 9, 1.6);
+fill.position.set(0.5, 2.6, 0.8);
+scene.add(fill);
+
+// ---------- 화면 표시 ----------
+const $ = id => document.getElementById(id);
+const STATUS = {
+  waiting: "면접 대기 중",
+  idle: "면접관이 메모하는 중",
+  speaking: "면접관 질문 중",
+  listening: "● 답변하세요",
+  processing: "답변 정리 중",
+  ended: "면접 종료",
+};
+let showSubtitle = false; // 실제 면접처럼 기본은 끈다. S키로 켠다
+addEventListener("keydown", e => {
+  if (e.key === "s" || e.key === "S") { showSubtitle = !showSubtitle; renderSubtitle(); }
+  if (e.key === "r" || e.key === "R") setRecording(!recordOn);
+  if (e.key === "v" || e.key === "V") $("self").style.display = $("self").style.display === "none" ? "" : "none";
+});
+const mouse = { x: 0, y: 0 };
+addEventListener("mousemove", e => { mouse.x = e.clientX / innerWidth - 0.5; mouse.y = e.clientY / innerHeight - 0.5; });
+
+function notice(html, button) {
+  $("notice-body").innerHTML = html;
+  if (button) {
+    const b = document.createElement("button");
+    b.textContent = button.label;
+    b.onclick = button.onclick;
+    $("notice-body").append(b);
+  }
+  $("notice").classList.toggle("show", Boolean(html));
+}
+
+// ---------- 카메라와 녹화 ----------
+// 녹화를 끄면 카메라도 끈다(카메라 표시등이 꺼진다). 그래서 녹화가 꺼져 있으면 면접관 끄덕임용 마이크 음량도 없다.
+let stream = null, recorder = null, chain = Promise.resolve(), micLevel = 0, analyser = null, recordOn = false;
+const meterBuf = new Float32Array(1024);
+
+function renderRecording() {
+  $("cam").style.display = stream ? "" : "none";
+  $("rec").textContent = recorder ? "● REC" : "● 녹화 꺼짐";
+  $("rec").classList.toggle("on", Boolean(recorder));
+  $("rec-toggle").textContent = recordOn ? "녹화 끄기" : "녹화 켜기";
+  $("meter").firstElementChild.style.width = "0";
+}
+
+async function setRecording(on) {
+  recordOn = on;
+  if (!on) {
+    stopRecording();
+    stream?.getTracks().forEach(t => t.stop());
+    stream = analyser = null;
+    micLevel = 0;
+  } else if (!stream) {
+    await openCamera(); // 성공하면 녹화까지 시작한다
+  } else if (state.session && state.phase !== "ended") {
+    startRecording(state.session);
+  }
+  renderRecording();
+}
+$("rec-toggle").onclick = () => setRecording(!recordOn);
+
+async function openCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: 1280, height: 720 },
+      // 브라우저 자동 음량 조절이 윈도우 마이크 감도를 바꾸면 답변 녹음(받아적기용)까지 달라진다. 영상 소리는 원음 그대로 둔다.
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+  } catch (error) {
+    notice(`카메라를 쓸 수 없어 얼굴은 녹화하지 않습니다.<br><small>${error.name}: ${error.message}</small><br>면접은 음성으로 계속 진행됩니다.`,
+      { label: "다시 시도", onclick: () => { notice(""); setRecording(true); } });
+    recordOn = false;
+    renderRecording();
+    return;
+  }
+  if (!recordOn) { // 카메라 허용을 기다리는 사이에 녹화를 껐다
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    return;
+  }
+  $("cam").srcObject = stream;
+  const audio = new AudioContext();
+  analyser = audio.createAnalyser();
+  analyser.fftSize = 1024;
+  audio.createMediaStreamSource(stream).connect(analyser);
+  if (state.session && state.phase !== "ended") startRecording(state.session);
+}
+
+function recordingType() {
+  // 크롬은 mp4로 녹화할 수 있다(조각을 이어 붙여도 일반 플레이어에서 재생된다). 안 되면 webm.
+  // mp4는 키프레임마다 조각이 나오므로 키프레임 간격을 2초로 둬야 중간에 끊겨도 영상이 거의 다 남는다.
+  for (const t of ["video/mp4;codecs=avc1,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"])
+    if (MediaRecorder.isTypeSupported(t)) return t;
+  return "";
+}
+
+function startRecording(session) {
+  if (!stream || recorder || !recordOn) return;
+  const type = recordingType();
+  const ext = type.startsWith("video/mp4") ? "mp4" : "webm";
+  const t0 = Date.now() / 1000;
+  const r = new MediaRecorder(stream, type ? { mimeType: type, videoBitsPerSecond: 2_500_000, videoKeyFrameIntervalDuration: 2000 } : {});
+  r.ondataavailable = e => {
+    if (!e.data.size) return;
+    const body = e.data;
+    // 순서대로 이어 붙어야 하므로 한 조각씩 보낸다
+    chain = chain.then(() => fetch(`/video?session=${session}&ext=${ext}&t0=${t0}`, { method: "POST", body }))
+      .then(res => { if (!res.ok) console.warn("영상 조각 저장 실패", res.status); })
+      .catch(err => console.warn("영상 조각 전송 실패", err));
+  };
+  r.start(2000);
+  recorder = r;
+  renderRecording();
+}
+
+function stopRecording() {
+  if (recorder && recorder.state !== "inactive") recorder.stop();
+  recorder = null;
+  renderRecording();
+}
+addEventListener("pagehide", stopRecording);
+
+// ---------- 서버 상태 ----------
+let state = { session: null, phase: "waiting", text: "", envelope: null, t0: 0, info: {} };
+let listenStart = 0;
+
+function renderSubtitle() {
+  const on = showSubtitle && state.text && ["speaking", "listening", "processing"].includes(state.phase);
+  $("subtitle").textContent = state.text || "";
+  $("subtitle").classList.toggle("show", Boolean(on));
+}
+
+function apply(next) {
+  const prev = state;
+  state = next;
+  if (next.session !== prev.session) {
+    stopRecording();
+    if (next.session && next.phase !== "ended") setRecording(next.info?.record_face !== false);
+    setSign(next.info || {});
+    $("company").textContent = next.info?.company || "모의면접";
+    $("detail").textContent = [next.info?.role, next.info?.mode && `${next.info.mode} 면접`].filter(Boolean).join(" · ");
+    notice("");
+  }
+  if (next.phase !== prev.phase) {
+    if (next.phase === "listening") listenStart = performance.now();
+    if (next.phase === "ended") {
+      setRecording(false);
+      notice("면접이 끝났습니다. 수고하셨습니다.<br><small>대본과 녹음, 얼굴 영상은 세션 폴더에 저장됩니다.<br>이 창은 닫아도 됩니다.</small>");
+    }
+  }
+  $("status").textContent = STATUS[next.phase] || next.phase;
+  $("status").className = "hud " + next.phase;
+  renderSubtitle();
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/state", { cache: "no-store" });
+    apply(await res.json());
+  } catch {
+    $("status").textContent = "면접 서버와 연결이 끊겼습니다";
+    $("status").className = "hud";
+  }
+  setTimeout(poll, 200);
+}
+
+// ---------- 움직임 ----------
+const clockTimer = new THREE.Clock();
+const lookTarget = new THREE.Vector3();
+let candidateTalk = 0; // 지원자가 말하고 있는 정도(0~1), 면접관 끄덕임에 쓴다
+
+function mouthOpen() {
+  if (state.phase !== "speaking" || !state.envelope) return 0;
+  const i = Math.floor((Date.now() / 1000 - state.t0) * 30);
+  return i >= 0 && i < state.envelope.length ? state.envelope[i] : 0;
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clockTimer.getDelta(), 0.1), t = clockTimer.elapsedTime;
+
+  if (analyser) {
+    analyser.getFloatTimeDomainData(meterBuf);
+    let sum = 0;
+    for (const v of meterBuf) sum += v * v;
+    micLevel += (Math.min(1, Math.sqrt(sum / meterBuf.length) * 8) - micLevel) * 0.3;
+    $("meter").firstElementChild.style.width = `${Math.round(micLevel * 100)}%`;
+  }
+  const listening = state.phase === "listening";
+  candidateTalk += ((listening && micLevel > 0.15 ? 1 : 0) - candidateTalk) * dt * 2;
+  $("timer").textContent = listening ? `${Math.floor((performance.now() - listenStart) / 1000)}초` : "";
+
+  const open = mouthOpen();
+  for (const p of panel) {
+    const s = t + p.phase;
+    p.torso.scale.y = 1 + Math.sin(s * 1.6) * 0.008;
+    // 메모할 때는 서류를 보고, 질문하거나 들을 때는 지원자를 본다
+    const wantDown = state.phase === "idle" || state.phase === "processing" || (p !== speaker && state.phase === "listening" && Math.sin(s * 0.3) > 0.6) ? 1 : 0;
+    p.lookDown += (wantDown - p.lookDown) * dt * 2.5;
+    p.head.getWorldPosition(lookTarget);
+    const yaw = Math.atan2(camera.position.x - lookTarget.x, camera.position.z - lookTarget.z);
+    const talking = p === speaker ? open : 0;
+    p.nod = candidateTalk * Math.max(0, Math.sin(s * 2.2)) * 0.08;
+    p.head.rotation.set(
+      p.lookDown * 0.38 + p.nod + talking * 0.04 + Math.sin(s * 0.7) * 0.015,
+      yaw * (1 - p.lookDown * 0.6) + Math.sin(s * 0.23) * 0.04,
+      Math.sin(s * 0.41) * 0.02,
+    );
+    p.mouth.scale.y = 1 + talking * 3.2;
+    p.mouth.scale.x = 1 - talking * 0.2;
+    // 눈 깜빡임
+    p.blinkAt -= dt;
+    const blink = p.blinkAt < 0.12 ? 0.1 : 1;
+    if (p.blinkAt < 0) p.blinkAt = 2.5 + Math.random() * 4;
+    for (const e of p.eyes) e.scale.y = blink;
+  }
+
+  const now = new Date();
+  minuteHand.rotation.z = -(now.getMinutes() + now.getSeconds() / 60) / 60 * Math.PI * 2;
+  hourHand.rotation.z = -((now.getHours() % 12) + now.getMinutes() / 60) / 12 * Math.PI * 2;
+
+  // 앉아 있는 사람처럼 살짝 흔들리고, 마우스 쪽으로 시선이 조금 옮겨간다
+  camera.position.set(CAM_BASE.x + Math.sin(t * 0.5) * 0.01, CAM_BASE.y + Math.sin(t * 1.6) * 0.004, CAM_BASE.z);
+  camera.lookAt(LOOK_BASE.x + mouse.x * 2.2, LOOK_BASE.y - mouse.y * 1.0, LOOK_BASE.z);
+  renderer.render(scene, camera);
+}
+
+animate();
+renderRecording();
+poll();
+</script>
+</body>
+</html>
